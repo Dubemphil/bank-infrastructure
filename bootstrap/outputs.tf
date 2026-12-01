@@ -4,8 +4,13 @@ output "oidc_provider_arn" {
 }
 
 output "github_infra_deploy_role_arn" {
-  description = "IAM Role ARN for the Terraform infrastructure repository."
+  description = "IAM Role ARN for Terraform apply on main."
   value       = aws_iam_role.github_infra_deploy.arn
+}
+
+output "github_infra_plan_role_arn" {
+  description = "Read-only IAM Role ARN for Terraform plan on pull_request."
+  value       = aws_iam_role.github_infra_plan.arn
 }
 
 output "github_app_deploy_role_arn" {

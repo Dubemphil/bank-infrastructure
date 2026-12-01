@@ -15,22 +15,24 @@ resource "aws_iam_openid_connect_provider" "github" {
 locals {
   oidc_provider_arn = var.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : "arn:aws:iam::${data.aws_caller_identity.current.account_id}:oidc-provider/token.actions.githubusercontent.com"
 
-  infra_subjects = concat(
-    [
-      for branch in var.allowed_branches :
-      "repo:${var.github_org}/${var.github_infra_repo}:ref:refs/heads/${branch}"
-    ],
-    [
-      "repo:${var.github_org}/${var.github_infra_repo}:environment:production"
-    ]
-  )
-
-  app_subjects = flatten([
-    for repo in var.github_app_repos : [
-      for branch in var.allowed_branches :
-      "repo:${var.github_org}/${repo}:ref:refs/heads/${branch}"
-    ]
+  infra_deploy_subjects = distinct([
+    for org in [var.github_org, lower(var.github_org)] :
+    "repo:${org}/${var.github_infra_repo}:ref:refs/heads/main"
   ])
+
+  infra_plan_subjects = distinct([
+    for org in [var.github_org, lower(var.github_org)] :
+    "repo:${org}/${var.github_infra_repo}:pull_request"
+  ])
+
+  app_subjects = distinct(flatten([
+    for org in [var.github_org, lower(var.github_org)] : [
+      for repo in var.github_app_repos : [
+        for branch in var.allowed_branches :
+        "repo:${org}/${repo}:ref:refs/heads/${branch}"
+      ]
+    ]
+  ]))
 }
 
 # ------------------------------------------------------------------------------
@@ -89,7 +91,7 @@ data "aws_iam_policy_document" "github_infra_assume" {
     condition {
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
-      values   = local.infra_subjects
+      values   = local.infra_deploy_subjects
     }
   }
 }
@@ -103,6 +105,43 @@ resource "aws_iam_role" "github_infra_deploy" {
 resource "aws_iam_role_policy_attachment" "github_infra_admin" {
   role       = aws_iam_role.github_infra_deploy.name
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
+}
+
+# ------------------------------------------------------------------------------
+# Read-Only IAM Role for Terraform PR Plans (pull_request only)
+# ------------------------------------------------------------------------------
+data "aws_iam_policy_document" "github_infra_plan_assume" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = local.infra_plan_subjects
+    }
+  }
+}
+
+resource "aws_iam_role" "github_infra_plan" {
+  name               = "${var.project_name}-github-infra-plan"
+  assume_role_policy = data.aws_iam_policy_document.github_infra_plan_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "github_infra_plan_readonly" {
+  role       = aws_iam_role.github_infra_plan.name
+  policy_arn = "arn:aws:iam::aws:policy/ReadOnlyAccess"
 }
 
 # ------------------------------------------------------------------------------
