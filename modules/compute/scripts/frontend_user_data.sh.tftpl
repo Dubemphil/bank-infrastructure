@@ -1,0 +1,87 @@
+#!/bin/bash
+set -euo pipefail
+
+dnf update -y
+dnf install -y nginx tar gzip amazon-cloudwatch-agent
+
+mkdir -p /var/www/bank-frontend
+
+if aws s3 ls "s3://${artifacts_bucket}/frontend/frontend.tar.gz" >/dev/null 2>&1; then
+  aws s3 cp "s3://${artifacts_bucket}/frontend/frontend.tar.gz" /tmp/frontend.tar.gz
+  tar -xzf /tmp/frontend.tar.gz -C /var/www/bank-frontend
+  rm -f /tmp/frontend.tar.gz
+else
+  cat <<'EOF' > /var/www/bank-frontend/index.html
+<!DOCTYPE html>
+<html>
+  <head><title>Online Banking</title></head>
+  <body><h1>Frontend instance is healthy. Upload frontend.tar.gz to S3.</h1></body>
+</html>
+EOF
+fi
+
+cat <<'EOF' > /etc/nginx/conf.d/bank-frontend.conf
+server {
+    listen 80 default_server;
+    server_name _;
+
+    root /var/www/bank-frontend;
+    index index.html;
+
+    location /api/ {
+        proxy_pass http://${internal_alb_dns}/api/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+EOF
+
+rm -f /etc/nginx/conf.d/default.conf
+systemctl enable --now nginx
+
+cat <<'EOF' > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "run_as_user": "root"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/nginx/error.log",
+            "log_group_name": "${log_group_name}",
+            "log_stream_name": "{instance_id}/nginx-error"
+          },
+          {
+            "file_path": "/var/log/nginx/access.log",
+            "log_group_name": "${log_group_name}",
+            "log_stream_name": "{instance_id}/nginx-access"
+          }
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "append_dimensions": {
+      "AutoScalingGroupName": "$${aws:AutoScalingGroupName}",
+      "InstanceId": "$${aws:InstanceId}"
+    },
+    "metrics_collected": {
+      "mem": { "measurement": ["mem_used_percent"] },
+      "disk": { "measurement": ["used_percent"], "resources": ["/"] }
+    }
+  }
+}
+EOF
+
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json

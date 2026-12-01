@@ -1,0 +1,106 @@
+{
+  "openapi": "3.0.0",
+  "info": {
+    "title": "Bank App AIOps Investigation Tools",
+    "version": "1.0.0",
+    "description": "Read-only tools to inspect EC2 ASGs, ALB Target Groups, RDS MySQL, SSM patch status, CloudWatch Logs, and CloudWatch Metrics."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Check health of ALBs, Target Groups, EC2 ASGs, RDS MySQL, and SSM instances",
+        "description": "Returns target group health, ASG instance counts and recent scaling activities, RDS MySQL status, and SSM online/patch status.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "description": "Infrastructure health summary",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/logs": {
+      "get": {
+        "summary": "Query deduplicated error logs from CloudWatch Logs Insights",
+        "description": "Searches CloudWatch Logs for ERROR, Exception, or 5xx patterns and returns the top 25 deduplicated patterns with counts.",
+        "operationId": "getLogs",
+        "parameters": [
+          {
+            "name": "tier",
+            "in": "query",
+            "description": "Which log group to query: backend, frontend, or rds",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["backend", "frontend", "rds"]
+            }
+          },
+          {
+            "name": "minutes_ago",
+            "in": "query",
+            "description": "How many minutes back to search (default 30, max 180)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deduplicated error log summary",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Fetch CloudWatch metrics for ALB, EC2 ASGs, or RDS MySQL",
+        "description": "Returns recent CloudWatch metric statistics (CPU, memory, 5XX errors, response time, DB connections) for the requested tier.",
+        "operationId": "getMetrics",
+        "parameters": [
+          {
+            "name": "tier",
+            "in": "query",
+            "description": "Which tier to inspect: alb, asg, or rds",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["alb", "asg", "rds"]
+            }
+          },
+          {
+            "name": "minutes_ago",
+            "in": "query",
+            "description": "How many minutes back to inspect (default 30, max 180)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Metric statistics",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+

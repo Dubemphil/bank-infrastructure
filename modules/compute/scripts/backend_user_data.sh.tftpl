@@ -1,0 +1,89 @@
+#!/bin/bash
+set -euo pipefail
+
+dnf update -y
+dnf install -y java-17-amazon-corretto-headless jq amazon-cloudwatch-agent
+
+mkdir -p /opt/bank-backend
+touch /var/log/bank-backend.log
+
+# Fetch RDS credentials from Secrets Manager at boot (never stored in Terraform state)
+SECRET_JSON=$(aws secretsmanager get-secret-value \
+  --region "${aws_region}" \
+  --secret-id "${db_secret_arn}" \
+  --query SecretString \
+  --output text)
+
+DB_USERNAME=$(echo "$SECRET_JSON" | jq -r .username)
+DB_PASSWORD=$(echo "$SECRET_JSON" | jq -r .password)
+
+cat <<EOF > /etc/bank-backend.env
+DB_URL=jdbc:mysql://${db_endpoint}/${db_name}?createDatabaseIfNotExist=true&useUnicode=true
+DB_USERNAME=$DB_USERNAME
+DB_PASSWORD=$DB_PASSWORD
+CORS_ALLOWED_ORIGINS=${cors_allowed_origins}
+SERVER_PORT=8080
+EOF
+chmod 600 /etc/bank-backend.env
+
+if aws s3 ls "s3://${artifacts_bucket}/backend/backend.jar" >/dev/null 2>&1; then
+  aws s3 cp "s3://${artifacts_bucket}/backend/backend.jar" /opt/bank-backend/app.jar
+fi
+
+cat <<'EOF' > /etc/systemd/system/bank-backend.service
+[Unit]
+Description=Online Banking System Spring Boot Backend
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/bank-backend.env
+ExecStart=/usr/bin/java -jar /opt/bank-backend/app.jar
+StandardOutput=append:/var/log/bank-backend.log
+StandardError=append:/var/log/bank-backend.log
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+if [ -f /opt/bank-backend/app.jar ]; then
+  systemctl enable --now bank-backend
+fi
+
+cat <<'EOF' > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "run_as_user": "root"
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          {
+            "file_path": "/var/log/bank-backend.log",
+            "log_group_name": "${log_group_name}",
+            "log_stream_name": "{instance_id}/spring-boot"
+          }
+        ]
+      }
+    }
+  },
+  "metrics": {
+    "append_dimensions": {
+      "AutoScalingGroupName": "$${aws:AutoScalingGroupName}",
+      "InstanceId": "$${aws:InstanceId}"
+    },
+    "metrics_collected": {
+      "mem": { "measurement": ["mem_used_percent"] },
+      "disk": { "measurement": ["used_percent"], "resources": ["/"] }
+    }
+  }
+}
+EOF
+
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
