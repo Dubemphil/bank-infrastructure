@@ -1,26 +1,30 @@
+
 name: Terraform Infrastructure
 
 on:
   push:
     branches:
       - main
+      - master
     paths-ignore:
       - "bootstrap/**"
       - "aiops-ui/**"
       - "**.md"
+
   pull_request:
     branches:
       - main
+      - master
     paths-ignore:
       - "bootstrap/**"
       - "aiops-ui/**"
       - "**.md"
+
   workflow_dispatch:
 
+# Default permissions
 permissions:
-  id-token: write
   contents: read
-  pull-requests: write
 
 env:
   TF_VAR_artifacts_bucket_name: ${{ vars.ARTIFACTS_BUCKET_NAME }}
@@ -28,48 +32,32 @@ env:
   TF_VAR_environment: ${{ vars.ENVIRONMENT || 'prod' }}
 
 jobs:
+
+  # --------------------------------------------------
+  # JOB 1: VALIDATE AND PLAN
+  # Runs only for pull requests originating from
+  # branches in this same repository.
+  # --------------------------------------------------
+
   validate-and-plan:
     name: Validate & Plan
-    if: github.event_name == 'pull_request'
+
+    if: >
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+
     runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure AWS credentials via OIDC (Plan Role)
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'eu-north-1' }}
-
-      - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: "1.17.2"
-          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
-
-      - name: Terraform Format Check
-        run: terraform fmt -check -recursive
-
-      - name: Terraform Init
-        run: terraform init
-
-      - name: Terraform Validate
-        run: terraform validate
-
-      - name: Terraform Plan
-        run: terraform plan -no-color
-
-  apply:
-    name: Apply Infrastructure
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
+      # Temporary OIDC diagnostic step.
+      # Remove after successful authentication.
       - name: Inspect GitHub OIDC Claims
         uses: actions/github-script@v7
         with:
@@ -78,15 +66,25 @@ jobs:
             const payload = JSON.parse(
               Buffer.from(token.split('.')[1], 'base64url').toString()
             );
+
             console.log('Issuer:', payload.iss);
             console.log('Audience:', payload.aud);
             console.log('Subject:', payload.sub);
+            console.log('Repository:', payload.repository);
+            console.log('Repository ID:', payload.repository_id);
+            console.log('Owner ID:', payload.repository_owner_id);
+            console.log('Branch:', payload.ref);
 
-      - name: Configure AWS credentials via OIDC (Deploy Role)
+      - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }}
+          role-session-name: BankInfraPlan-${{ github.run_id }}
           aws-region: ${{ vars.AWS_REGION || 'eu-north-1' }}
+          allowed-account-ids: "323198192259"
+
+      - name: Verify AWS Authentication
+        run: aws sts get-caller-identity
 
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
@@ -98,10 +96,82 @@ jobs:
         run: terraform fmt -check -recursive
 
       - name: Terraform Init
-        run: terraform init
+        run: terraform init -input=false
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Plan
+        run: terraform plan -input=false -no-color
+
+
+  # --------------------------------------------------
+  # JOB 2: APPLY INFRASTRUCTURE
+  # Runs on pushes and manual dispatches to main/master.
+  # --------------------------------------------------
+
+  apply:
+    name: Apply Infrastructure
+
+    if: >
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' ||
+       github.ref == 'refs/heads/master')
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Temporary OIDC diagnostic step.
+      # Remove after successful authentication.
+      - name: Inspect GitHub OIDC Claims
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+            const payload = JSON.parse(
+              Buffer.from(token.split('.')[1], 'base64url').toString()
+            );
+
+            console.log('Issuer:', payload.iss);
+            console.log('Audience:', payload.aud);
+            console.log('Subject:', payload.sub);
+            console.log('Repository:', payload.repository);
+            console.log('Repository ID:', payload.repository_id);
+            console.log('Owner ID:', payload.repository_owner_id);
+            console.log('Branch:', payload.ref);
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: BankInfraDeploy-${{ github.run_id }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-north-1' }}
+          allowed-account-ids: "323198192259"
+
+      - name: Verify AWS Authentication
+        run: aws sts get-caller-identity
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init -input=false
 
       - name: Terraform Validate
         run: terraform validate
 
       - name: Terraform Apply
-        run: terraform apply -auto-approve -no-color
+        run: terraform apply -input=false -auto-approve -no-color
