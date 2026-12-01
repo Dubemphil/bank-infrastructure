@@ -24,3 +24,7 @@ override.tf.json
 .terraformrc
 terraform.rc
 
+# Python bytecode
+__pycache__/
+*.pyc
+

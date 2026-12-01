@@ -7,6 +7,7 @@ on:
       - master
     paths-ignore:
       - "bootstrap/**"
+      - "aiops-ui/**"
       - "**.md"
   pull_request:
     branches:
@@ -14,6 +15,7 @@ on:
       - master
     paths-ignore:
       - "bootstrap/**"
+      - "aiops-ui/**"
       - "**.md"
   workflow_dispatch:
 
@@ -28,10 +30,10 @@ env:
   TF_VAR_environment: ${{ vars.ENVIRONMENT || 'prod' }}
 
 jobs:
-  terraform:
-    name: Validate, Plan & Apply
+  validate-and-plan:
+    name: Validate & Plan
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    environment: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' ? 'production' : '' }}
 
     steps:
       - name: Checkout repository
@@ -59,10 +61,38 @@ jobs:
         run: terraform validate
 
       - name: Terraform Plan
-        if: github.event_name == 'pull_request'
         run: terraform plan -no-color
 
-      - name: Terraform Apply
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
-        run: terraform apply -auto-approve -no-color
+  apply:
+    name: Apply Infrastructure
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    environment: production
 
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION || 'eu-north-1' }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Init
+        run: terraform init
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -no-color
