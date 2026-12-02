@@ -52,3 +52,18 @@ output "aiops_sns_topic_arn" {
   description = "SNS topic ARN for proactive AIOps alerts."
   value       = module.aiops.sns_topic_arn
 }
+
+output "aiops_ui_url" {
+  description = "HTTPS URL for the Cognito-protected Streamlit AIOps UI."
+  value       = module.aiops.aiops_ui_url
+}
+
+output "aiops_cognito_user_pool_id" {
+  description = "Cognito User Pool ID for inviting SRE users."
+  value       = module.aiops.cognito_user_pool_id
+}
+
+output "aiops_ui_asg_name" {
+  description = "Auto Scaling Group name for the Streamlit AIOps UI."
+  value       = module.aiops.aiops_ui_asg_name
+}

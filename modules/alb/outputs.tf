@@ -28,3 +28,13 @@ output "backend_target_group_arn" {
   value       = aws_lb_target_group.backend.arn
 }
 
+output "aiops_target_group_arn" {
+  description = "ARN of the AIOps Streamlit Target Group."
+  value       = aws_lb_target_group.aiops.arn
+}
+
+output "public_https_listener_arn" {
+  description = "ARN of the Public ALB HTTPS listener."
+  value       = aws_lb_listener.public_https.arn
+}
+

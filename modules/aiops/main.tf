@@ -280,3 +280,227 @@ resource "aws_lambda_permission" "eventbridge_invoke_dispatcher" {
   source_arn    = aws_cloudwatch_event_rule.alarm_trigger.arn
 }
 
+# ------------------------------------------------------------------------------
+# Amazon Cognito + ALB Listener Rule (aiops.<domain_name>)
+# ------------------------------------------------------------------------------
+resource "aws_cognito_user_pool" "aiops" {
+  name = "${local.prefix}-aiops-users"
+
+  admin_create_user_config {
+    allow_admin_create_user_only = true
+  }
+
+  password_policy {
+    minimum_length    = 12
+    require_lowercase = true
+    require_uppercase = true
+    require_numbers   = true
+    require_symbols   = true
+  }
+}
+
+resource "aws_cognito_user_pool_domain" "aiops" {
+  domain       = "${local.prefix}-aiops-${data.aws_caller_identity.current.account_id}"
+  user_pool_id = aws_cognito_user_pool.aiops.id
+}
+
+resource "aws_cognito_user_pool_client" "aiops" {
+  name         = "${local.prefix}-aiops-alb-client"
+  user_pool_id = aws_cognito_user_pool.aiops.id
+
+  generate_secret                      = true
+  allowed_oauth_flows_user_pool_client = true
+  allowed_oauth_flows                  = ["code"]
+  allowed_oauth_scopes                 = ["openid", "email", "profile"]
+  supported_identity_providers         = ["COGNITO"]
+
+  callback_urls = ["https://aiops.${var.domain_name}/oauth2/idpresponse"]
+  logout_urls   = ["https://aiops.${var.domain_name}"]
+}
+
+resource "aws_lb_listener_rule" "aiops_cognito" {
+  listener_arn = var.public_https_listener_arn
+  priority     = 10
+
+  action {
+    type  = "authenticate-cognito"
+    order = 1
+
+    authenticate_cognito {
+      user_pool_arn              = aws_cognito_user_pool.aiops.arn
+      user_pool_client_id        = aws_cognito_user_pool_client.aiops.id
+      user_pool_domain           = aws_cognito_user_pool_domain.aiops.domain
+      on_unauthenticated_request = "authenticate"
+    }
+  }
+
+  action {
+    type             = "forward"
+    order            = 2
+    target_group_arn = var.aiops_target_group_arn
+  }
+
+  condition {
+    host_header {
+      values = ["aiops.${var.domain_name}"]
+    }
+  }
+}
+
+# ------------------------------------------------------------------------------
+# Private Streamlit EC2 Auto Scaling Group
+# ------------------------------------------------------------------------------
+data "aws_ssm_parameter" "al2023_ami" {
+  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+}
+
+data "aws_iam_policy_document" "ec2_assume" {
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["ec2.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "aiops_ui" {
+  name               = "${local.prefix}-aiops-ui-ec2-role"
+  assume_role_policy = data.aws_iam_policy_document.ec2_assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "aiops_ui_ssm" {
+  role       = aws_iam_role.aiops_ui.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+data "aws_iam_policy_document" "aiops_ui_access" {
+  statement {
+    sid    = "ReadAIOpsArtifact"
+    effect = "Allow"
+    actions = [
+      "s3:GetObject",
+      "s3:ListBucket"
+    ]
+    resources = [
+      "arn:aws:s3:::${var.artifacts_bucket_name}",
+      "arn:aws:s3:::${var.artifacts_bucket_name}/*"
+    ]
+  }
+
+  statement {
+    sid       = "InvokeBedrockConverse"
+    effect    = "Allow"
+    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = ["arn:aws:bedrock:*::foundation-model/${var.bedrock_foundation_model}"]
+  }
+
+  statement {
+    sid       = "InvokeToolsLambda"
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.tools.arn]
+  }
+
+  statement {
+    sid       = "ReadIncidentsTable"
+    effect    = "Allow"
+    actions   = ["dynamodb:Scan", "dynamodb:GetItem"]
+    resources = [aws_dynamodb_table.incidents.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "aiops_ui_access" {
+  name   = "${local.prefix}-aiops-ui-policy"
+  role   = aws_iam_role.aiops_ui.id
+  policy = data.aws_iam_policy_document.aiops_ui_access.json
+}
+
+resource "aws_iam_instance_profile" "aiops_ui" {
+  name = "${local.prefix}-aiops-ui-profile"
+  role = aws_iam_role.aiops_ui.name
+}
+
+resource "aws_launch_template" "aiops_ui" {
+  name_prefix   = "${local.prefix}-aiops-ui-"
+  image_id      = data.aws_ssm_parameter.al2023_ami.value
+  instance_type = "t3.micro"
+
+  iam_instance_profile {
+    arn = aws_iam_instance_profile.aiops_ui.arn
+  }
+
+  vpc_security_group_ids = [var.aiops_ec2_sg_id]
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+  }
+
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      volume_size           = 16
+      volume_type           = "gp3"
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  user_data = base64encode(templatefile("${path.module}/scripts/aiops_ui_user_data.sh.tftpl", {
+    aws_region        = var.aws_region
+    artifacts_bucket  = var.artifacts_bucket_name
+    bedrock_model_id  = var.bedrock_foundation_model
+    tools_lambda_name = aws_lambda_function.tools.function_name
+    incidents_table   = aws_dynamodb_table.incidents.name
+  }))
+
+  tag_specifications {
+    resource_type = "instance"
+    tags = {
+      Name       = "${local.prefix}-aiops-ui"
+      Tier       = "aiops"
+      PatchGroup = local.prefix
+      Backup     = "true"
+    }
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_autoscaling_group" "aiops_ui" {
+  name                = "${local.prefix}-aiops-ui-asg"
+  vpc_zone_identifier = var.private_app_subnet_ids
+  target_group_arns   = [var.aiops_target_group_arn]
+
+  min_size         = 1
+  desired_capacity = 1
+  max_size         = 1
+
+  health_check_type         = "ELB"
+  health_check_grace_period = 240
+
+  launch_template {
+    id      = aws_launch_template.aiops_ui.id
+    version = "$Latest"
+  }
+
+  instance_refresh {
+    strategy = "Rolling"
+    preferences {
+      min_healthy_percentage = 0
+    }
+  }
+
+  tag {
+    key                 = "Name"
+    value               = "${local.prefix}-aiops-ui"
+    propagate_at_launch = true
+  }
+}
+

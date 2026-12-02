@@ -60,3 +60,33 @@ variable "streamlit_url" {
   default     = ""
 }
 
+variable "domain_name" {
+  description = "Root domain hosted in Route 53."
+  type        = string
+}
+
+variable "artifacts_bucket_name" {
+  description = "S3 bucket holding aiops-ui artifact."
+  type        = string
+}
+
+variable "private_app_subnet_ids" {
+  description = "Private app subnet IDs for the Streamlit ASG."
+  type        = list(string)
+}
+
+variable "aiops_ec2_sg_id" {
+  description = "Security group ID for the AIOps Streamlit EC2 instance."
+  type        = string
+}
+
+variable "aiops_target_group_arn" {
+  description = "Target group ARN for AIOps Streamlit."
+  type        = string
+}
+
+variable "public_https_listener_arn" {
+  description = "Public ALB HTTPS listener ARN for attaching the Cognito-protected rule."
+  type        = string
+}
+

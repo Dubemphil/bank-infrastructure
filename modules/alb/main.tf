@@ -5,7 +5,7 @@ data "aws_route53_zone" "main" {
 
 resource "aws_acm_certificate" "main" {
   domain_name               = var.domain_name
-  subject_alternative_names = ["www.${var.domain_name}"]
+  subject_alternative_names = ["www.${var.domain_name}", "aiops.${var.domain_name}"]
   validation_method         = "DNS"
 
   lifecycle {
@@ -127,6 +127,45 @@ resource "aws_route53_record" "www" {
     name                   = aws_lb.public.dns_name
     zone_id                = aws_lb.public.zone_id
     evaluate_target_health = true
+  }
+}
+
+resource "aws_route53_record" "aiops" {
+  zone_id = data.aws_route53_zone.main.zone_id
+  name    = "aiops.${var.domain_name}"
+  type    = "A"
+
+  alias {
+    name                   = aws_lb.public.dns_name
+    zone_id                = aws_lb.public.zone_id
+    evaluate_target_health = true
+  }
+}
+
+resource "aws_lb_target_group" "aiops" {
+  name     = "${var.project_name}-${var.environment}-aiops-tg"
+  port     = 8501
+  protocol = "HTTP"
+  vpc_id   = var.vpc_id
+
+  stickiness {
+    enabled         = true
+    type            = "lb_cookie"
+    cookie_duration = 86400
+  }
+
+  health_check {
+    path                = "/_stcore/health"
+    protocol            = "HTTP"
+    matcher             = "200"
+    interval            = 30
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  }
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-aiops-tg"
   }
 }
 

@@ -69,7 +69,13 @@ module "aiops" {
   aws_region                = var.aws_region
   project_name              = var.project_name
   environment               = var.environment
+  domain_name               = var.domain_name
+  artifacts_bucket_name     = var.artifacts_bucket_name
   bedrock_foundation_model  = var.bedrock_foundation_model
+  private_app_subnet_ids    = module.networking.private_app_subnet_ids
+  aiops_ec2_sg_id           = module.networking.aiops_ec2_sg_id
+  aiops_target_group_arn    = module.alb.aiops_target_group_arn
+  public_https_listener_arn = module.alb.public_https_listener_arn
   frontend_target_group_arn = module.alb.frontend_target_group_arn
   backend_target_group_arn  = module.alb.backend_target_group_arn
   public_alb_arn_suffix     = module.alb.public_alb_arn_suffix
@@ -77,6 +83,6 @@ module "aiops" {
   frontend_asg_name         = module.compute.frontend_asg_name
   backend_asg_name          = module.compute.backend_asg_name
   rds_identifier            = module.database.identifier
-  streamlit_url             = var.streamlit_url
+  streamlit_url             = var.streamlit_url != "" ? var.streamlit_url : "https://aiops.${var.domain_name}"
 }
 

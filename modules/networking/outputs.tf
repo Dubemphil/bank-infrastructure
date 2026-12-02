@@ -43,3 +43,8 @@ output "rds_mysql_sg_id" {
   value       = aws_security_group.rds_mysql.id
 }
 
+output "aiops_ec2_sg_id" {
+  description = "Security group ID for AIOps Streamlit EC2 instances."
+  value       = aws_security_group.aiops_ec2.id
+}
+

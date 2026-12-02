@@ -8,7 +8,6 @@ on:
       - master
     paths-ignore:
       - "bootstrap/**"
-      - "aiops-ui/**"
       - "**.md"
 
   pull_request:
@@ -17,7 +16,6 @@ on:
       - master
     paths-ignore:
       - "bootstrap/**"
-      - "aiops-ui/**"
       - "**.md"
 
   workflow_dispatch:
@@ -175,3 +173,12 @@ jobs:
 
       - name: Terraform Apply
         run: terraform apply -input=false -auto-approve -no-color
+
+      - name: Package & Deploy AIOps Streamlit UI to S3
+        run: |
+          tar -czf aiops-ui.tar.gz -C aiops-ui .
+          aws s3 cp aiops-ui.tar.gz "s3://${{ vars.ARTIFACTS_BUCKET_NAME }}/aiops-ui/aiops-ui.tar.gz"
+          ASG_NAME=$(terraform output -raw aiops_ui_asg_name)
+          aws autoscaling start-instance-refresh \
+            --auto-scaling-group-name "$ASG_NAME" \
+            --preferences '{"MinHealthyPercentage":0}'

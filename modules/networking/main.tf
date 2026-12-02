@@ -184,6 +184,24 @@ resource "aws_vpc_security_group_egress_rule" "public_alb_to_frontend" {
   referenced_security_group_id = aws_security_group.frontend_ec2.id
 }
 
+resource "aws_vpc_security_group_egress_rule" "public_alb_to_aiops" {
+  security_group_id            = aws_security_group.public_alb.id
+  description                  = "Forward to AIOps Streamlit EC2 on port 8501"
+  from_port                    = 8501
+  to_port                      = 8501
+  ip_protocol                  = "tcp"
+  referenced_security_group_id = aws_security_group.aiops_ec2.id
+}
+
+resource "aws_vpc_security_group_egress_rule" "public_alb_to_cognito" {
+  security_group_id = aws_security_group.public_alb.id
+  description       = "Outbound HTTPS for ALB Cognito token exchange"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+  cidr_ipv4         = "0.0.0.0/0"
+}
+
 resource "aws_security_group" "frontend_ec2" {
   name        = "${var.project_name}-${var.environment}-frontend-ec2-sg"
   description = "Allow HTTP only from Public ALB"
@@ -303,5 +321,36 @@ resource "aws_vpc_security_group_ingress_rule" "rds_from_backend" {
   to_port                      = 3306
   ip_protocol                  = "tcp"
   referenced_security_group_id = aws_security_group.backend_ec2.id
+}
+
+# ------------------------------------------------------------------------------
+# 6. AIOps Streamlit EC2 Security Group (ONLY accessible from Public ALB on 8501)
+# ------------------------------------------------------------------------------
+resource "aws_security_group" "aiops_ec2" {
+  name        = "${var.project_name}-${var.environment}-aiops-ec2-sg"
+  description = "Allow Streamlit 8501 only from Public ALB"
+  vpc_id      = aws_vpc.main.id
+
+  tags = {
+    Name = "${var.project_name}-${var.environment}-aiops-ec2-sg"
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "aiops_from_public_alb" {
+  security_group_id            = aws_security_group.aiops_ec2.id
+  description                  = "Streamlit 8501 from Public ALB"
+  from_port                    = 8501
+  to_port                      = 8501
+  ip_protocol                  = "tcp"
+  referenced_security_group_id = aws_security_group.public_alb.id
+}
+
+resource "aws_vpc_security_group_egress_rule" "aiops_https_outbound" {
+  security_group_id = aws_security_group.aiops_ec2.id
+  description       = "Outbound HTTPS for Bedrock, Lambda, DynamoDB, SSM, and S3"
+  from_port         = 443
+  to_port           = 443
+  ip_protocol       = "tcp"
+  cidr_ipv4         = "0.0.0.0/0"
 }
 

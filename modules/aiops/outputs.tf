@@ -17,3 +17,18 @@ output "sns_topic_arn" {
   description = "SNS topic ARN for proactive AIOps RCA notifications."
   value       = aws_sns_topic.aiops_alerts.arn
 }
+
+output "aiops_ui_url" {
+  description = "HTTPS URL for the Cognito-protected Streamlit AIOps UI."
+  value       = "https://aiops.${var.domain_name}"
+}
+
+output "cognito_user_pool_id" {
+  description = "Cognito User Pool ID for inviting SRE users."
+  value       = aws_cognito_user_pool.aiops.id
+}
+
+output "aiops_ui_asg_name" {
+  description = "Auto Scaling Group name for the Streamlit AIOps UI."
+  value       = aws_autoscaling_group.aiops_ui.name
+}
