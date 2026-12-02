@@ -33,14 +33,14 @@ output "rds_master_secret_arn" {
   value       = module.database.master_secret_arn
 }
 
-output "aiops_bedrock_agent_id" {
-  description = "Amazon Bedrock Agent ID for AIOps."
-  value       = module.aiops.bedrock_agent_id
+output "aiops_bedrock_model_id" {
+  description = "Amazon Bedrock model ID for AIOps Converse Tool Use."
+  value       = module.aiops.bedrock_model_id
 }
 
-output "aiops_bedrock_agent_alias_id" {
-  description = "Amazon Bedrock Agent live alias ID."
-  value       = module.aiops.bedrock_agent_alias_id
+output "aiops_tools_lambda_name" {
+  description = "Lambda function name providing AIOps observability tools."
+  value       = module.aiops.tools_lambda_name
 }
 
 output "aiops_incidents_table_name" {

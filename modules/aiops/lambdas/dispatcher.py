@@ -1,4 +1,4 @@
-"""Proactive EventBridge dispatcher: deduplicates alarms, runs Bedrock Agent, stores RCA in DynamoDB, notifies SNS."""
+"""Proactive EventBridge dispatcher using Amazon Bedrock Converse Tool Use."""
 
 import json
 import os
@@ -8,25 +8,74 @@ import boto3
 from botocore.exceptions import ClientError
 
 dynamodb = boto3.resource("dynamodb")
-bedrock_runtime = boto3.client("bedrock-agent-runtime")
+bedrock_runtime = boto3.client("bedrock-runtime")
+lambda_client = boto3.client("lambda")
 sns = boto3.client("sns")
 
 INCIDENTS_TABLE = os.environ["INCIDENTS_TABLE"]
-BEDROCK_AGENT_ID = os.environ["BEDROCK_AGENT_ID"]
-BEDROCK_AGENT_ALIAS_ID = os.environ["BEDROCK_AGENT_ALIAS_ID"]
+BEDROCK_MODEL_ID = os.environ["BEDROCK_MODEL_ID"]
+TOOLS_LAMBDA_NAME = os.environ["TOOLS_LAMBDA_NAME"]
 SNS_TOPIC_ARN = os.environ["SNS_TOPIC_ARN"]
 STREAMLIT_URL = os.environ.get("STREAMLIT_URL", "")
 DEDUP_TTL_SECONDS = 900  # 15 minutes
+
+SYSTEM_PROMPT = (
+    "You are an AWS AIOps SRE Assistant for an Online Banking System running on EC2 Auto Scaling Groups "
+    "(frontend Nginx + backend Spring Boot), Public and Internal ALBs, and RDS MySQL. "
+    "Investigate using get_health, get_metrics, and get_logs, then provide a concise Root Cause Analysis (RCA) "
+    "and actionable remediation steps."
+)
+
+TOOL_CONFIG = {
+    "tools": [
+        {
+            "toolSpec": {
+                "name": "get_health",
+                "description": "Check health of ALB Target Groups, EC2 ASGs, RDS MySQL, and SSM instances.",
+                "inputSchema": {"json": {"type": "object", "properties": {}}},
+            }
+        },
+        {
+            "toolSpec": {
+                "name": "get_logs",
+                "description": "Query deduplicated error logs from CloudWatch Logs Insights.",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "tier": {"type": "string", "enum": ["backend", "frontend", "rds"]},
+                            "minutes_ago": {"type": "integer", "default": 30},
+                        },
+                        "required": ["tier"],
+                    }
+                },
+            }
+        },
+        {
+            "toolSpec": {
+                "name": "get_metrics",
+                "description": "Fetch CloudWatch metrics for alb, asg, or rds.",
+                "inputSchema": {
+                    "json": {
+                        "type": "object",
+                        "properties": {
+                            "tier": {"type": "string", "enum": ["alb", "asg", "rds"]},
+                            "minutes_ago": {"type": "integer", "default": 30},
+                        },
+                        "required": ["tier"],
+                    }
+                },
+            }
+        },
+    ]
+}
 
 
 def _acquire_dedup_lock(table, alarm_name: str, now_epoch: int) -> bool:
     lock_key = f"lock#{alarm_name}"
     try:
         table.put_item(
-            Item={
-                "session_id": lock_key,
-                "ttl": now_epoch + DEDUP_TTL_SECONDS,
-            },
+            Item={"session_id": lock_key, "ttl": now_epoch + DEDUP_TTL_SECONDS},
             ConditionExpression="attribute_not_exists(session_id) OR #ttl < :now",
             ExpressionAttributeNames={"#ttl": "ttl"},
             ExpressionAttributeValues={":now": now_epoch},
@@ -38,11 +87,54 @@ def _acquire_dedup_lock(table, alarm_name: str, now_epoch: int) -> bool:
         raise
 
 
+def _invoke_tool(name: str, tool_input: dict) -> dict:
+    resp = lambda_client.invoke(
+        FunctionName=TOOLS_LAMBDA_NAME,
+        InvocationType="RequestResponse",
+        Payload=json.dumps({"tool": name, "input": tool_input}).encode("utf-8"),
+    )
+    return json.loads(resp["Payload"].read().decode("utf-8"))
+
+
+def _run_converse_agent(prompt: str, max_steps: int = 6) -> str:
+    messages = [{"role": "user", "content": [{"text": prompt}]}]
+
+    for _ in range(max_steps):
+        resp = bedrock_runtime.converse(
+            modelId=BEDROCK_MODEL_ID,
+            system=[{"text": SYSTEM_PROMPT}],
+            messages=messages,
+            toolConfig=TOOL_CONFIG,
+        )
+        output_msg = resp["output"]["message"]
+        messages.append(output_msg)
+
+        if resp["stopReason"] != "tool_use":
+            texts = [c["text"] for c in output_msg.get("content", []) if "text" in c]
+            return "\n".join(texts).strip() or "No RCA text returned."
+
+        tool_results = []
+        for block in output_msg.get("content", []):
+            if "toolUse" in block:
+                tu = block["toolUse"]
+                result = _invoke_tool(tu["name"], tu.get("input", {}))
+                tool_results.append(
+                    {
+                        "toolResult": {
+                            "toolUseId": tu["toolUseId"],
+                            "content": [{"json": result}],
+                        }
+                    }
+                )
+        messages.append({"role": "user", "content": tool_results})
+
+    return "Investigation reached max tool iterations without a final summary."
+
+
 def lambda_handler(event: dict, context) -> dict:
     detail = event.get("detail", {})
     alarm_name = detail.get("alarmName", "unknown-alarm")
-    state = detail.get("state", {})
-    reason = state.get("reason", "No reason provided")
+    reason = detail.get("state", {}).get("reason", "No reason provided")
     now_epoch = int(time.time())
 
     table = dynamodb.Table(INCIDENTS_TABLE)
@@ -53,22 +145,11 @@ def lambda_handler(event: dict, context) -> dict:
     prompt = (
         f"PROACTIVE ALERT: CloudWatch Alarm '{alarm_name}' entered ALARM state.\n"
         f"Reason: {reason}\n"
-        "Investigate infrastructure health (/health), relevant metrics (/metrics), and error logs (/logs) "
+        "Investigate infrastructure health (get_health), relevant metrics (get_metrics), and error logs (get_logs) "
         "over the last 30 minutes. Provide a concise Root Cause Analysis (RCA) and recommended next steps."
     )
 
-    completion_chunks = []
-    response = bedrock_runtime.invoke_agent(
-        agentId=BEDROCK_AGENT_ID,
-        agentAliasId=BEDROCK_AGENT_ALIAS_ID,
-        sessionId=session_id,
-        inputText=prompt,
-    )
-    for item in response.get("completion", []):
-        if "chunk" in item and "bytes" in item["chunk"]:
-            completion_chunks.append(item["chunk"]["bytes"].decode("utf-8"))
-
-    rca_summary = "".join(completion_chunks).strip() or "No RCA text returned by agent."
+    rca_summary = _run_converse_agent(prompt)
 
     table.put_item(
         Item={
@@ -91,4 +172,3 @@ def lambda_handler(event: dict, context) -> dict:
     )
 
     return {"status": "investigated", "session_id": session_id}
-

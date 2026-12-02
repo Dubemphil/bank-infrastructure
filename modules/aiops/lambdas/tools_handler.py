@@ -196,6 +196,20 @@ def get_metrics(tier: str, minutes_ago: int) -> dict:
 
 
 def lambda_handler(event: dict, context) -> dict:
+    # Direct invocation from Bedrock Converse loop (dispatcher / Streamlit)
+    if "tool" in event:
+        tool = event["tool"]
+        tool_input = event.get("input") or {}
+        minutes_ago = int(tool_input.get("minutes_ago", 30))
+        if tool == "get_health":
+            return get_health()
+        if tool == "get_logs":
+            return get_logs(tool_input.get("tier", "backend"), minutes_ago)
+        if tool == "get_metrics":
+            return get_metrics(tool_input.get("tier", "alb"), minutes_ago)
+        return {"error": f"Unsupported tool: {tool}"}
+
+    # Legacy Bedrock Agent Action Group invocation format
     api_path = event.get("apiPath", "")
     params = _params_dict(event)
     minutes_ago = int(params.get("minutes_ago", 30))

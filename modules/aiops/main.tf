@@ -129,95 +129,7 @@ resource "aws_lambda_function" "tools" {
 }
 
 # ------------------------------------------------------------------------------
-# Amazon Bedrock Agent + Action Group + Alias
-# ------------------------------------------------------------------------------
-data "aws_iam_policy_document" "bedrock_assume" {
-  statement {
-    effect  = "Allow"
-    actions = ["sts:AssumeRole"]
-    principals {
-      type        = "Service"
-      identifiers = ["bedrock.amazonaws.com"]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceAccount"
-      values   = [data.aws_caller_identity.current.account_id]
-    }
-  }
-}
-
-resource "aws_iam_role" "bedrock_agent" {
-  name               = "${local.prefix}-bedrock-aiops-agent"
-  assume_role_policy = data.aws_iam_policy_document.bedrock_assume.json
-}
-
-data "aws_iam_policy_document" "bedrock_invoke_model" {
-  statement {
-    effect    = "Allow"
-    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
-    resources = ["arn:aws:bedrock:${var.aws_region}::foundation-model/${var.bedrock_foundation_model}"]
-  }
-}
-
-resource "aws_iam_role_policy" "bedrock_invoke_model" {
-  name   = "${local.prefix}-bedrock-invoke-model"
-  role   = aws_iam_role.bedrock_agent.id
-  policy = data.aws_iam_policy_document.bedrock_invoke_model.json
-}
-
-resource "aws_bedrockagent_agent" "aiops" {
-  agent_name                  = "${local.prefix}-aiops-agent"
-  agent_resource_role_arn     = aws_iam_role.bedrock_agent.arn
-  foundation_model            = var.bedrock_foundation_model
-  idle_session_ttl_in_seconds = 1800
-  prepare_agent               = true
-
-  instruction = <<-EOT
-    You are an AWS AIOps SRE Assistant for an Online Banking System running on EC2 Auto Scaling Groups (frontend Nginx + backend Spring Boot), Public and Internal ALBs, and RDS MySQL.
-    When investigating an issue or answering an engineer's question:
-    1. Call /health first to check ALB target groups, ASG instances, RDS status, and SSM connectivity.
-    2. Call /metrics for alb, asg, or rds to spot 5XX spikes, latency, CPU, or DB connection exhaustion.
-    3. Call /logs for backend, frontend, or rds to inspect deduplicated error patterns.
-    Provide concise, evidence-backed Root Cause Analysis (RCA) and actionable remediation steps.
-  EOT
-}
-
-resource "aws_lambda_permission" "bedrock_invoke_tools" {
-  statement_id  = "AllowBedrockAgentInvoke"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.tools.function_name
-  principal     = "bedrock.amazonaws.com"
-  source_arn    = aws_bedrockagent_agent.aiops.agent_arn
-}
-
-resource "aws_bedrockagent_agent_action_group" "observability" {
-  agent_id                   = aws_bedrockagent_agent.aiops.agent_id
-  agent_version              = "DRAFT"
-  action_group_name          = "observability-tools"
-  skip_resource_in_use_check = true
-
-  action_group_executor {
-    lambda = aws_lambda_function.tools.arn
-  }
-
-  api_schema {
-    payload = file("${path.module}/schemas/action_group.json")
-  }
-
-  depends_on = [aws_lambda_permission.bedrock_invoke_tools]
-}
-
-resource "aws_bedrockagent_agent_alias" "live" {
-  agent_id         = aws_bedrockagent_agent.aiops.agent_id
-  agent_alias_name = "live"
-  description      = "Live alias for Streamlit UI and proactive EventBridge dispatcher"
-
-  depends_on = [aws_bedrockagent_agent_action_group.observability]
-}
-
-# ------------------------------------------------------------------------------
-# CloudWatch Alarms -> EventBridge -> Proactive Dispatcher Lambda
+# CloudWatch Alarms -> EventBridge -> Proactive Dispatcher Lambda (Converse API)
 # ------------------------------------------------------------------------------
 resource "aws_cloudwatch_metric_alarm" "public_alb_5xx" {
   alarm_name          = "${local.prefix}-public-alb-high-5xx"
@@ -286,8 +198,14 @@ resource "aws_iam_role_policy_attachment" "dispatcher_basic" {
 data "aws_iam_policy_document" "dispatcher_access" {
   statement {
     effect    = "Allow"
-    actions   = ["bedrock:InvokeAgent"]
-    resources = ["arn:aws:bedrock:${var.aws_region}:${data.aws_caller_identity.current.account_id}:agent-alias/${aws_bedrockagent_agent.aiops.agent_id}/*"]
+    actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+    resources = ["arn:aws:bedrock:*::foundation-model/${var.bedrock_foundation_model}"]
+  }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.tools.arn]
   }
 
   statement {
@@ -320,11 +238,11 @@ resource "aws_lambda_function" "dispatcher" {
 
   environment {
     variables = {
-      INCIDENTS_TABLE        = aws_dynamodb_table.incidents.name
-      BEDROCK_AGENT_ID       = aws_bedrockagent_agent.aiops.agent_id
-      BEDROCK_AGENT_ALIAS_ID = aws_bedrockagent_agent_alias.live.agent_alias_id
-      SNS_TOPIC_ARN          = aws_sns_topic.aiops_alerts.arn
-      STREAMLIT_URL          = var.streamlit_url
+      INCIDENTS_TABLE   = aws_dynamodb_table.incidents.name
+      BEDROCK_MODEL_ID  = var.bedrock_foundation_model
+      TOOLS_LAMBDA_NAME = aws_lambda_function.tools.function_name
+      SNS_TOPIC_ARN     = aws_sns_topic.aiops_alerts.arn
+      STREAMLIT_URL     = var.streamlit_url
     }
   }
 }
