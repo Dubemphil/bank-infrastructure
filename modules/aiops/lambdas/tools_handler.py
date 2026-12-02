@@ -202,12 +202,14 @@ def lambda_handler(event: dict, context) -> dict:
         tool_input = event.get("input") or {}
         minutes_ago = int(tool_input.get("minutes_ago", 30))
         if tool == "get_health":
-            return get_health()
-        if tool == "get_logs":
-            return get_logs(tool_input.get("tier", "backend"), minutes_ago)
-        if tool == "get_metrics":
-            return get_metrics(tool_input.get("tier", "alb"), minutes_ago)
-        return {"error": f"Unsupported tool: {tool}"}
+            result = get_health()
+        elif tool == "get_logs":
+            result = get_logs(tool_input.get("tier", "backend"), minutes_ago)
+        elif tool == "get_metrics":
+            result = get_metrics(tool_input.get("tier", "alb"), minutes_ago)
+        else:
+            result = {"error": f"Unsupported tool: {tool}"}
+        return json.loads(json.dumps(result, default=str))
 
     # Legacy Bedrock Agent Action Group invocation format
     api_path = event.get("apiPath", "")
