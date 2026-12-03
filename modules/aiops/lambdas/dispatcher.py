@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 import urllib.request
 
@@ -139,9 +140,17 @@ def _post_to_slack(alarm_name: str, session_id: str, rca_summary: str, deep_link
         return
     try:
         secret = secretsmanager.get_secret_value(SecretId=SLACK_WEBHOOK_SECRET_ARN)
-        webhook_url = secret.get("SecretString", "").strip()
-        if webhook_url.startswith("{"):
-            webhook_url = next(iter(json.loads(webhook_url).values()), "").strip()
+        raw = secret.get("SecretString", "").strip()
+        webhook_url = ""
+        if raw.startswith("https://"):
+            webhook_url = raw
+        else:
+            try:
+                webhook_url = next(iter(json.loads(raw).values()), "").strip()
+            except Exception:
+                match = re.search(r"https://hooks\.slack\.com/services/[^\s\"'}]+", raw)
+                if match:
+                    webhook_url = match.group(0)
         if not webhook_url:
             return
     except ClientError:
