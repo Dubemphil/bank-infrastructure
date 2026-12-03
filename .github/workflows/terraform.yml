@@ -19,6 +19,15 @@ on:
       - "**.md"
 
   workflow_dispatch:
+    inputs:
+      action:
+        description: "Terraform action to execute"
+        required: true
+        type: choice
+        default: "apply"
+        options:
+          - apply
+          - destroy
 
 # Default permissions
 permissions:
@@ -172,9 +181,11 @@ jobs:
         run: terraform validate
 
       - name: Terraform Apply
+        if: github.event_name != 'workflow_dispatch' || inputs.action == 'apply'
         run: terraform apply -input=false -auto-approve -no-color
 
       - name: Package & Deploy AIOps Streamlit UI to S3
+        if: github.event_name != 'workflow_dispatch' || inputs.action == 'apply'
         run: |
           tar -czf aiops-ui.tar.gz -C aiops-ui .
           aws s3 cp aiops-ui.tar.gz "s3://${{ vars.ARTIFACTS_BUCKET_NAME }}/aiops-ui/aiops-ui.tar.gz"
@@ -182,3 +193,11 @@ jobs:
           aws autoscaling start-instance-refresh \
             --auto-scaling-group-name "$ASG_NAME" \
             --preferences '{"MinHealthyPercentage":0}'
+
+      - name: Terraform Plan (Destroy)
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: terraform plan -destroy -input=false -no-color
+
+      - name: Terraform Destroy
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        run: terraform destroy -input=false -auto-approve -no-color
