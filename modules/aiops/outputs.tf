@@ -18,6 +18,11 @@ output "sns_topic_arn" {
   value       = aws_sns_topic.aiops_alerts.arn
 }
 
+output "slack_webhook_secret_name" {
+  description = "Secrets Manager secret name where the Slack Incoming Webhook URL should be stored."
+  value       = aws_secretsmanager_secret.slack_webhook.name
+}
+
 output "aiops_ui_url" {
   description = "HTTPS URL for the Cognito-protected Streamlit AIOps UI."
   value       = "https://aiops.${var.domain_name}"

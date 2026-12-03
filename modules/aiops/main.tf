@@ -44,10 +44,15 @@ resource "aws_dynamodb_table" "incidents" {
 }
 
 # ------------------------------------------------------------------------------
-# SNS Topic for Proactive AIOps Notifications
+# SNS Topic & Slack Secret for Proactive AIOps Notifications
 # ------------------------------------------------------------------------------
 resource "aws_sns_topic" "aiops_alerts" {
   name = "${local.prefix}-aiops-alerts"
+}
+
+resource "aws_secretsmanager_secret" "slack_webhook" {
+  name        = "${local.prefix}-slack-webhook"
+  description = "Slack Incoming Webhook URL for proactive AIOps RCA alerts"
 }
 
 # ------------------------------------------------------------------------------
@@ -219,6 +224,12 @@ data "aws_iam_policy_document" "dispatcher_access" {
     actions   = ["sns:Publish"]
     resources = [aws_sns_topic.aiops_alerts.arn]
   }
+
+  statement {
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.slack_webhook.arn]
+  }
 }
 
 resource "aws_iam_role_policy" "dispatcher_access" {
@@ -238,11 +249,12 @@ resource "aws_lambda_function" "dispatcher" {
 
   environment {
     variables = {
-      INCIDENTS_TABLE   = aws_dynamodb_table.incidents.name
-      BEDROCK_MODEL_ID  = var.bedrock_foundation_model
-      TOOLS_LAMBDA_NAME = aws_lambda_function.tools.function_name
-      SNS_TOPIC_ARN     = aws_sns_topic.aiops_alerts.arn
-      STREAMLIT_URL     = var.streamlit_url
+      INCIDENTS_TABLE          = aws_dynamodb_table.incidents.name
+      BEDROCK_MODEL_ID         = var.bedrock_foundation_model
+      TOOLS_LAMBDA_NAME        = aws_lambda_function.tools.function_name
+      SNS_TOPIC_ARN            = aws_sns_topic.aiops_alerts.arn
+      SLACK_WEBHOOK_SECRET_ARN = aws_secretsmanager_secret.slack_webhook.arn
+      STREAMLIT_URL            = var.streamlit_url
     }
   }
 }

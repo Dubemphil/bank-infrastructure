@@ -3,6 +3,7 @@
 import json
 import os
 import time
+import urllib.request
 
 import boto3
 from botocore.exceptions import ClientError
@@ -10,12 +11,14 @@ from botocore.exceptions import ClientError
 dynamodb = boto3.resource("dynamodb")
 bedrock_runtime = boto3.client("bedrock-runtime")
 lambda_client = boto3.client("lambda")
+secretsmanager = boto3.client("secretsmanager")
 sns = boto3.client("sns")
 
 INCIDENTS_TABLE = os.environ["INCIDENTS_TABLE"]
 BEDROCK_MODEL_ID = os.environ["BEDROCK_MODEL_ID"]
 TOOLS_LAMBDA_NAME = os.environ["TOOLS_LAMBDA_NAME"]
 SNS_TOPIC_ARN = os.environ["SNS_TOPIC_ARN"]
+SLACK_WEBHOOK_SECRET_ARN = os.environ.get("SLACK_WEBHOOK_SECRET_ARN", "")
 STREAMLIT_URL = os.environ.get("STREAMLIT_URL", "")
 DEDUP_TTL_SECONDS = 900  # 15 minutes
 
@@ -131,6 +134,34 @@ def _run_converse_agent(prompt: str, max_steps: int = 6) -> str:
     return "Investigation reached max tool iterations without a final summary."
 
 
+def _post_to_slack(alarm_name: str, session_id: str, rca_summary: str, deep_link: str) -> None:
+    if not SLACK_WEBHOOK_SECRET_ARN:
+        return
+    try:
+        secret = secretsmanager.get_secret_value(SecretId=SLACK_WEBHOOK_SECRET_ARN)
+        webhook_url = secret.get("SecretString", "").strip()
+        if webhook_url.startswith("{"):
+            webhook_url = next(iter(json.loads(webhook_url).values()), "").strip()
+        if not webhook_url:
+            return
+    except ClientError:
+        return
+
+    summary_clipped = rca_summary[:2800] + ("..." if len(rca_summary) > 2800 else "")
+    link_block = f"\n<{deep_link}|Open Incident in AIOps UI>" if deep_link else ""
+    payload = {
+        "text": f":rotating_light: *AIOps Proactive RCA: `{alarm_name}`*\n*Session:* `{session_id}`\n\n{summary_clipped}{link_block}"
+    }
+    req = urllib.request.Request(
+        webhook_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10):
+        pass
+
+
 def lambda_handler(event: dict, context) -> dict:
     detail = event.get("detail", {})
     alarm_name = detail.get("alarmName", "unknown-alarm")
@@ -164,11 +195,13 @@ def lambda_handler(event: dict, context) -> dict:
         }
     )
 
-    link_line = f"\nOpen in Streamlit: {STREAMLIT_URL}/?session_id={session_id}" if STREAMLIT_URL else ""
+    deep_link = f"{STREAMLIT_URL}/?session_id={session_id}" if STREAMLIT_URL else ""
+    link_line = f"\nOpen in Streamlit: {deep_link}" if deep_link else ""
     sns.publish(
         TopicArn=SNS_TOPIC_ARN,
         Subject=f"[AIOps RCA] {alarm_name}",
         Message=f"Alarm: {alarm_name}\nSession: {session_id}\n\n{rca_summary}{link_line}",
     )
+    _post_to_slack(alarm_name, session_id, rca_summary, deep_link)
 
     return {"status": "investigated", "session_id": session_id}
