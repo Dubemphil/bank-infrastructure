@@ -197,7 +197,7 @@ Automated alarms monitoring Public ALB `5XX` spikes, Backend ASG CPU, and RDS My
 #### 🤖 Cognito-Protected AIOps Assistant (`https://aiops.devopsstandard.name.ng`)
 On-call SRE conversational troubleshooting powered by Amazon Bedrock `Converse` (`qwen.qwen3-coder-480b-a35b-v1:0`) calling `get_health`, `get_logs`, and `get_metrics`:
 
-![AIOps Reactive UI](image/AIops.png)
+![AIOps Reactive UI](image/AIOPs.png)
 
 Proactive incident pre-investigated automatically by `dispatcher.py` and hydrated from DynamoDB into the **Proactive Incidents** sidebar:
 
