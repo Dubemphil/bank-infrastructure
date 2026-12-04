@@ -118,33 +118,9 @@ The Online Banking System consists of a **React 18 frontend** and a **Java 17 / 
 
 ### 1. End-to-End Platform Topology
 
-```mermaid
-flowchart TD
-    User["Bank Customers"] -->|HTTPS 443| R53["Route 53 + ACM TLS"]
-    SRE["On-Call Engineers"] -->|HTTPS 443| R53
-    R53 -->|devopsstandard.name.ng| PubALB["Public ALB"]
-    R53 -->|aiops.devopsstandard.name.ng| PubALB
+![alt text](aiops-architecture.png)
 
-    subgraph VPC["VPC 10.20.0.0/16 (eu-north-1)"]
-        PubALB -->|/*| FE["Frontend ASG (Nginx :80)"]
-        PubALB -->|Cognito Auth -> :8501| AIOpsUI["AIOps Streamlit ASG"]
-        FE -->|/api/*| IntALB["Internal ALB (:80)"]
-        IntALB -->|:8080| BE["Backend ASG (Spring Boot)"]
-        BE -->|:3306| RDS[("RDS MySQL 8.0")]
 
-        AIOpsUI -->|Converse Tool Use| Bedrock["Amazon Bedrock (Qwen3-Coder-480B)"]
-        AIOpsUI -->|Invoke| ToolsLambda["aiops-tools Lambda"]
-        CW["CloudWatch Logs & Alarms"] -->|State Change: ALARM| EB["EventBridge"]
-        EB -->|Async| Disp["aiops-dispatcher Lambda"]
-        Disp -->|Converse + Tools| Bedrock
-        Disp -->|Invoke| ToolsLambda
-        ToolsLambda -->|Describe / Query| FE & BE & RDS & CW
-        Disp -->|15m Lock & RCA| DDB[("DynamoDB Incidents")]
-        AIOpsUI -->|Hydrate Session| DDB
-    end
-
-    Disp -->|RCA + Deep Link| Slack["Slack Channel & SNS"]
-```
 
 ### 2. Directory Structure
 
