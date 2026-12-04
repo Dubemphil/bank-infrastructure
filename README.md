@@ -160,12 +160,12 @@ terraform/
 
 ### 3. CI/CD Automation Across All 3 Repositories
 
-| Repository | Workflow | Trigger | Pipeline Actions |
+| Repository | Workflow | Repository Link | Pipeline Actions |
 | :--- | :--- | :--- | :--- |
-| **`bank-infrastructure`** | `terraform.yml` | `pull_request` (`main`) | Assumes `bank-app-github-infra-plan` via OIDC → `fmt -check` → `init` → `validate` → `plan` |
-| **`bank-infrastructure`** | `terraform.yml` | `push` (`main`) | Assumes `bank-app-github-infra-deploy` via OIDC → `apply` (HCP Terraform) → uploads `aiops-ui.tar.gz` to S3 & refreshes `aiops-ui-asg` |
-| **`bank-backend`** | `deploy.yml` | `push` (`master`) | Builds Spring Boot JAR (`mvn clean package -DskipTests`) → uploads to S3 via OIDC → triggers rolling `backend-asg` Instance Refresh |
-| **`bank-frontend`** | `deploy.yml` | `push` (`master`) | Builds React bundle (`npm install && CI=false npm run build`) → uploads `frontend.tar.gz` to S3 via OIDC → triggers rolling `frontend-asg` Instance Refresh |
+| **`bank-infrastructure`** | `terraform.yml` | [github.com/Dubemphil/bank-infrastructure](https://github.com/Dubemphil/bank-infrastructure) | **PR (`main`):** Assumes `bank-app-github-infra-plan` via OIDC → `fmt -check` → `init` → `validate` → `plan` |
+| **`bank-infrastructure`** | `terraform.yml` | [github.com/Dubemphil/bank-infrastructure](https://github.com/Dubemphil/bank-infrastructure) | **Push (`main`) / Manual (`apply` or `destroy`):** Assumes `bank-app-github-infra-deploy` via OIDC → `apply`/`destroy` (HCP Terraform) → uploads `aiops-ui.tar.gz` to S3 & refreshes `aiops-ui-asg` |
+| **`bank-backend`** | `deploy.yml` | [github.com/Dubemphil/bank-backend](https://github.com/Dubemphil/bank-backend) | **Push (`master`):** Builds Spring Boot JAR (`mvn clean package -DskipTests`) → uploads to S3 via OIDC → triggers rolling `backend-asg` Instance Refresh |
+| **`bank-frontend`** | `deploy.yml` | [github.com/Dubemphil/bank-frontend](https://github.com/Dubemphil/bank-frontend) | **Push (`master`):** Builds React bundle (`npm install && CI=false npm run build`) → uploads `frontend.tar.gz` to S3 via OIDC → triggers rolling `frontend-asg` Instance Refresh |
 
 ---
 
